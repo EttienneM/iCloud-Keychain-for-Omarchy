@@ -44,7 +44,7 @@ class GSAClient:
         self.last_complete_response: dict | None = None
         self.last_session_key: bytes | None = None
 
-    def _cpd(self) -> dict:
+    def _cpd(self, anisette_headers: dict) -> dict:
         cpd = {
             "bootstrap": True,
             "icscrec": True,
@@ -52,17 +52,36 @@ class GSAClient:
             "prkgen": True,
             "svct": "iCloud",
         }
-        cpd.update(identity_headers(self.device, self.anisette))
+        cpd.update(self.device.meta_headers())
+        cpd.update(anisette_headers)
+        # Claim the same device identity in the body as in the HTTP headers,
+        # matching the anisette server's platform (Apple compares them).
+        identity = self.anisette.identity()
+        if identity:
+            cpd["X-Mme-Client-Info"] = identity[0]
+        # App identification, also in the body (cpd capp/cbid) as a fallback
+        # for the HTTP headers below (upstream issue #36).
+        cpd["capp"] = "iCloud Passwords for Linux"
+        cpd["cbid"] = "org.icp.linux"
         return cpd
 
-    def _request(self, parameters: dict) -> dict:
-        body = {"Header": {"Version": "1.0.1"}, "Request": {"cpd": self._cpd()}}
+    def _request(self, parameters: dict, *, anisette_headers: dict) -> dict:
+        body = {"Header": {"Version": "1.0.1"}, "Request": {"cpd": self._cpd(anisette_headers)}}
         body["Request"].update(parameters)
+        # Claim the anisette server's own identity so the platform matches the
+        # ADI library that generated the OTP (Apple compares them since Oct
+        # 2026); fall back to the built-in Mac identity if unavailable.
+        identity = self.anisette.identity()
+        client_info, user_agent = identity if identity else (const.GSA_CLIENT_INFO, const.GSA_USER_AGENT)
         headers = {
             "Content-Type": "text/x-xml-plist",
             "Accept": "*/*",
-            "User-Agent": const.GSA_USER_AGENT,
-            "X-MMe-Client-Info": const.GSA_CLIENT_INFO,
+            "User-Agent": user_agent,
+            "X-MMe-Client-Info": client_info,
+            # Since 2026-12-25 Apple answers init with -20970 when the request
+            # does not name the calling app (upstream issue #36).
+            "X-Apple-Client-App-Name": "iCloud Passwords for Linux",
+            "X-Apple-I-Client-Bundle-Id": "org.icp.linux",
         }
         resp = requests.post(
             const.GSA_ENDPOINT, headers=headers, data=plist.dumps(body),
@@ -74,7 +93,13 @@ class GSAClient:
         usr = srp.User(username, bytes(), hash_alg=srp.SHA256, ng_type=srp.NG_2048)
         _, A = usr.start_authentication()
 
-        init = self._request({"A2k": A, "ps": ["s2k", "s2k_fo"], "u": username, "o": "init"})
+        # Fetch machine validation once and reuse it for both SRP requests;
+        # the MD must stay stable across init and complete.
+        anisette_headers = self.anisette.headers()
+        init = self._request(
+            {"A2k": A, "ps": ["s2k", "s2k_fo"], "u": username, "o": "init"},
+            anisette_headers=anisette_headers,
+        )
         self.last_init_response = init
         logger.debug("GSA init response keys: %s", list(init))
         if "sp" not in init:
@@ -88,7 +113,10 @@ class GSAClient:
         if M is None:
             raise GSAError("failed to process SRP challenge (wrong password?)")
 
-        complete = self._request({"c": init["c"], "M1": M, "u": username, "o": "complete"})
+        complete = self._request(
+            {"c": init["c"], "M1": M, "u": username, "o": "complete"},
+            anisette_headers=anisette_headers,
+        )
         self.last_complete_response = complete
         logger.debug("GSA complete response keys: %s", list(complete))
         if "M2" not in complete:
@@ -170,7 +198,7 @@ class GSAClient:
             "X-Apple-Identity-Token": identity_token,
             "X-Apple-App-Info": "com.apple.gs.xcode.auth",
             "X-Xcode-Version": "11.2 (11B41)",
-            "X-Mme-Client-Info": const.GSA_CLIENT_INFO,
+            "X-Mme-Client-Info": (self.anisette.identity() or (const.GSA_CLIENT_INFO, ""))[0],
         }
         h.update(identity_headers(self.device, self.anisette))
         return h

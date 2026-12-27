@@ -10,7 +10,7 @@ import urllib3
 
 from .anisette import Anisette
 from .device import Device
-from .headers import identity_headers
+from .headers import identity_headers, service_client_info
 from ..errors import AppleError
 
 urllib3.disable_warnings()
@@ -21,10 +21,7 @@ ACCOUNT_SETTINGS_URL = "https://setup.icloud.com/setup/get_account_settings"
 
 # AOSKit/accountsd identity for the iCloud setup endpoints (distinct from the GSA akd UA).
 ICLOUD_USER_AGENT = "com.apple.iCloudHelper/282 CFNetwork/1408.0.4 Darwin/22.5.0"
-ICLOUD_CLIENT_INFO = (
-    "<MacBookPro18,3> <Mac OS X;13.4.1;22F8> "
-    "<com.apple.AOSKit/282 (com.apple.accountsd/113)>"
-)
+ICLOUD_SERVICE_IDENTITY = "com.apple.AOSKit/282 (com.apple.accountsd/113)"
 
 
 class ICloudError(AppleError):
@@ -50,7 +47,7 @@ def login_mobileme(username: str, pet: str, adsid: str, client_id: str,
     headers = {
         "X-Apple-ADSID": adsid,
         "User-Agent": ICLOUD_USER_AGENT,
-        "X-Mme-Client-Info": ICLOUD_CLIENT_INFO,
+        "X-Mme-Client-Info": service_client_info(anisette, ICLOUD_SERVICE_IDENTITY),
         "Accept": "*/*",
     }
     headers.update(identity_headers(device, anisette))
@@ -64,7 +61,9 @@ def login_mobileme(username: str, pet: str, adsid: str, client_id: str,
     status = mm.get("status", data.get("status"))
     if status != 0:
         msg = mm.get("status-message") or data.get("status-message") or "unknown error"
-        raise ICloudError(f"loginDelegates status {status}: {msg}")
+        err = ICloudError(f"loginDelegates status {status}: {msg}")
+        err.raw_response = data  # type: ignore[attr-defined]  # for --debug diagnostics
+        raise err
 
     service_data = mm.get("service-data", {})
     dsid = data.get("dsid") or service_data.get("appleAccountInfo", {}).get("dsid")
@@ -84,7 +83,7 @@ def fetch_account_settings(record: dict, device: Device, anisette: Anisette,
 
     headers = {
         "Authorization": _basic(str(dsid), token),
-        "X-Mme-Client-Info": ICLOUD_CLIENT_INFO,
+        "X-Mme-Client-Info": service_client_info(anisette, ICLOUD_SERVICE_IDENTITY),
         "User-Agent": ICLOUD_USER_AGENT,
         "Accept": "*/*",
     }
