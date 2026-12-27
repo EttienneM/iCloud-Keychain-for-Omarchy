@@ -218,6 +218,8 @@ def cmd_login(args) -> int:
         return 1
     except icloud.ICloudError as e:
         log.warning("loginDelegates failed: %s", e)
+        if args.debug and getattr(e, "raw_response", None) is not None:
+            diag.dump(log, "loginDelegates error response", e.raw_response)
         ui.warn(f"could not mint the persistent mmeAuthToken: {e}")
 
     # With the fresh mmeAuthToken, fetch the iCloud service URLs (needed for join/sync).

@@ -17,6 +17,7 @@ from ..proto import codec as _proto
 from ..proto.codec import Writer, decode_fields, first, first_str
 from ..proto.cuttlefish import encode_function_invoke_request
 from . import ckks
+from ..auth.headers import service_client_info
 from ..errors import AppleError
 
 # These requests carry the cloudKitToken; only set False for a debugging proxy.
@@ -25,8 +26,7 @@ VERIFY_TLS = True
 CKCODE_INVOKE_URL = "https://gateway.icloud.com/ckcoderouter/api/client/code/invoke"
 CKDATABASE_SYNC_URL = "https://gateway.icloud.com/ckdatabase/api/client/record/sync"
 CK_APP_INIT_URL = "https://gateway.icloud.com/setup/setup/ck/v1/ckAppInit"
-CK_MME_CLIENT_INFO = ("<MacBookPro18,3> <Mac OS X;13.4.1;22F8> "
-                      "<com.apple.cloudkit.CloudKitDaemon/1970 (com.apple.cloudd/1970)>")
+CK_SERVICE_IDENTITY = "com.apple.cloudkit.CloudKitDaemon/1970 (com.apple.cloudd/1970)"
 CUTTLEFISH_CONTAINER = "com.apple.security.keychain"
 CUTTLEFISH_BUNDLE = "com.apple.security.cuttlefish"   # CKCode (Cuttlefish) requests
 SECURITYD_BUNDLE = "com.apple.securityd"              # CKKS record fetches
@@ -123,7 +123,7 @@ def _operation_id() -> str:
 
 
 def _container_headers(*, bundle: str, container: str, database_scope: str = "Private",
-                       mme_client_info: str = CK_MME_CLIENT_INFO) -> dict:
+                       mme_client_info: str = "") -> dict:
     """Shared header block for ckAppInit and every CKCode/record op. Caller adds
     auth / userid / authtoken / routing-hint / anisette on top."""
     return {
@@ -153,7 +153,9 @@ def ck_app_init(container: str, bundle: str, dsid: str, mme_token: str, anisette
                 *, timeout: int = 30) -> str:
     """ckAppInit handshake -> the per-container `cloudKitUserId` CloudKit wants in
     `x-cloudkit-userid` (it is NOT the dsid). Authed with Basic(dsid, mmeAuthToken)."""
-    headers = _container_headers(bundle=bundle, container=container)
+    headers = _container_headers(
+        bundle=bundle, container=container,
+        mme_client_info=service_client_info(anisette, CK_SERVICE_IDENTITY))
     headers["Authorization"] = "Basic " + base64.b64encode(
         f"{dsid}:{mme_token}".encode()).decode()
     headers.update(anisette.headers())
@@ -233,7 +235,8 @@ class CloudKitTransport:
         (cloudKitUserId) and x-cloudkit-authtoken (cloudKitToken - never in the protobuf body)."""
         h = _container_headers(
             bundle=bundle, container=self.container,
-            mme_client_info=self.mme_client_info or CK_MME_CLIENT_INFO)
+            mme_client_info=self.mme_client_info
+            or service_client_info(self.anisette, CK_SERVICE_IDENTITY))
         h["x-cloudkit-userid"] = self.user_id
         h["x-cloudkit-authtoken"] = self.ck_token
         if routing_hint:
